@@ -3,7 +3,7 @@
 from datetime import datetime
 from uuid import uuid4
 import pytest
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from cognee.infrastructure.databases.exceptions import (
     CacheConnectionError,
@@ -76,6 +76,49 @@ def adapter(redis_store):
         from cognee.infrastructure.databases.cache.redis.RedisAdapter import RedisAdapter
 
         yield RedisAdapter(host="localhost", port=6379)
+
+
+@pytest.mark.asyncio
+async def test_close_closes_both_redis_clients():
+    """Adapter shutdown releases both Redis connection pools."""
+    sync_redis = MagicMock(ping=MagicMock())
+    async_redis = MagicMock()
+    async_redis.aclose = AsyncMock()
+    patch_mod = "cognee.infrastructure.databases.cache.redis.RedisAdapter"
+
+    with (
+        patch(f"{patch_mod}.redis.Redis", return_value=sync_redis),
+        patch(f"{patch_mod}.aioredis.Redis", return_value=async_redis),
+    ):
+        from cognee.infrastructure.databases.cache.redis.RedisAdapter import RedisAdapter
+
+        redis_adapter = RedisAdapter(host="localhost", port=6379)
+
+    await redis_adapter.close()
+
+    async_redis.aclose.assert_awaited_once()
+    sync_redis.close.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_close_closes_sync_client_when_async_close_fails():
+    """An async-client shutdown error must not leak the sync connection pool."""
+    sync_redis = MagicMock(ping=MagicMock())
+    async_redis = MagicMock()
+    async_redis.aclose = AsyncMock(side_effect=RuntimeError("async close failed"))
+    patch_mod = "cognee.infrastructure.databases.cache.redis.RedisAdapter"
+
+    with (
+        patch(f"{patch_mod}.redis.Redis", return_value=sync_redis),
+        patch(f"{patch_mod}.aioredis.Redis", return_value=async_redis),
+    ):
+        from cognee.infrastructure.databases.cache.redis.RedisAdapter import RedisAdapter
+
+        redis_adapter = RedisAdapter(host="localhost", port=6379)
+
+    await redis_adapter.close()
+
+    sync_redis.close.assert_called_once()
 
 
 class _FakeRedisLock:
